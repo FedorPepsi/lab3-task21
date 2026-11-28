@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Лабораторная работа №3, вариант 21</title>
+</head>
+<body>
+  <h2>Сумма крайних элементов квадратной матрицы</h2>
+  <p>Каждая строка матрицы с новой строки, числа через пробел</p>
+  <textarea id="matrix" rows="8" cols="40"></textarea><br>
+  <button id="send">Отправить</button>
+  <pre id="result"></pre>
+
+  <script>
+    document.getElementById('send').onclick = async () => {
+      const text = document.getElementById('matrix').value;
+      const result = document.getElementById('result');
+
+      const matrix = text
+        .split('\n')
+        .map(line => line.trim())
+        .filter(line => line !== '')
+        .map(line => line.split(/\s+/).map(Number));
+
+      try {
+        const response = await fetch('/api/v1/matrix/border-sum', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matrix })
+        });
+        const json = await response.json();
+
+        if (response.ok) {
+          result.textContent = 'Размер матрицы: ' + json.data.size + 'x' + json.data.size + '\nСумма крайних элементов: ' + json.data.sum;
+        } else {
+          result.textContent = 'Ошибка: ' + json.error.message + '\n' +
+            json.error.details.map(d => d.field + ': ' + d.message).join('\n');
+        }
+      } catch (e) {
+        result.textContent = 'Сервер недоступен';
+      }
+    };
+  </script>
+</body>
+</html>
