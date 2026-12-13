@@ -14,7 +14,7 @@ info:
       (middleware ограничения частоты: 100 запросов в минуту с одного IP, для `/auth/*` — 10 в минуту).
       Заголовки ограничителя: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, при 429 — `Retry-After`.
 servers:
-  - url: "http://localhost:3000/api/v1"
+  - url: /api/v1
 tags:
   - name: Auth
     description: "Регистрация, вход, подтверждение email, восстановление пароля"

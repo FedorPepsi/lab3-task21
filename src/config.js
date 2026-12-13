@@ -15,4 +15,7 @@ module.exports = {
     max: Number(process.env.RATE_MAX) || 100,
     authMax: Number(process.env.RATE_AUTH_MAX) || 10,
   },
+    databaseUrl: process.env.DATABASE_URL || '',
+    dbSsl: process.env.DB_SSL === 'true',
+    autoInitDb: process.env.AUTO_INIT_DB === 'true',
 };

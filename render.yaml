@@ -1,0 +1,23 @@
+databases:
+  - name: travel-db
+    databaseName: travel_agency
+    user: travel_user
+    plan: free
+
+services:
+  - type: web
+    name: travel-agency-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: travel-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: AUTO_INIT_DB
+        value: "true"
+      - key: TRUST_PROXY
+        value: "1"
