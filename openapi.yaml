@@ -1,0 +1,1717 @@
+openapi: 3.0.3
+info:
+  title: "Турагентство — серверное API"
+  version: "1.0.0"
+  description: |
+    Серверное ПО турагентства (лабораторная работа №4).
+
+    **Общие правила**
+    - Базовый путь: `/api/v1`. Кодировка UTF-8.
+    - Для запросов с телом обязателен заголовок `Content-Type: application/json`.
+    - Защищённые методы требуют заголовок `Authorization: Bearer <accessToken>`; токен выдаёт `POST /auth/login`.
+    - Успешный ответ: `{ "data": ... }`. Ответ с ошибкой: `{ "error": { "code", "message", "details" } }`.
+    - Любой запрос может вернуть **403 FORBIDDEN** (middleware проверки роли) и **429 TOO_MANY_REQUESTS**
+      (middleware ограничения частоты: 100 запросов в минуту с одного IP, для `/auth/*` — 10 в минуту).
+      Заголовки ограничителя: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, при 429 — `Retry-After`.
+servers:
+  - url: "http://localhost:3000/api/v1"
+tags:
+  - name: Auth
+    description: "Регистрация, вход, подтверждение email, восстановление пароля"
+  - name: Account
+    description: "Учётная запись текущего пользователя"
+  - name: Tours
+    description: "Каталог туров"
+  - name: Hotels
+    description: "Отели"
+  - name: Bookings
+    description: "Путёвки (брони)"
+  - name: Operators
+    description: "Управление операторами (администратор)"
+  - name: Lab3
+    description: "Эндпоинт из лабораторной работы №3"
+
+security:
+  - bearerAuth: []
+
+paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: "Регистрация (Гость)"
+      description: "Создаёт учётную запись роли USER с неподтверждённым email."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: "Учётная запись создана, email ожидает подтверждения"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisterResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "409":
+          $ref: "#/components/responses/EmailExists"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: "Вход в учётную запись (все роли)"
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: "Успешная авторизация"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          description: "Неверный email или пароль (INVALID_CREDENTIALS)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: INVALID_CREDENTIALS
+                  message: "Неверный email или пароль"
+                  details: []
+        "403":
+          description: "Email не подтверждён (EMAIL_NOT_CONFIRMED) или учётная запись заблокирована (ACCOUNT_BLOCKED)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: EMAIL_NOT_CONFIRMED
+                  message: "Email не подтверждён"
+                  details: []
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/confirm-email:
+    post:
+      tags: [Auth]
+      summary: "Подтверждение email (Гость)"
+      description: "Передайте `token` из письма либо `email` (вариант с диаграммы последовательности). Нужно хотя бы одно поле."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmEmailRequest"
+      responses:
+        "200":
+          description: "Email подтверждён"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "400":
+          description: "VALIDATION_ERROR или INVALID_TOKEN (токен недействителен или истёк)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: INVALID_TOKEN
+                  message: "Токен недействителен или срок его действия истёк"
+                  details: []
+        "404":
+          $ref: "#/components/responses/UserNotFound"
+        "409":
+          description: "Email уже подтверждён (EMAIL_ALREADY_CONFIRMED)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: EMAIL_ALREADY_CONFIRMED
+                  message: "Email уже подтверждён"
+                  details: []
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/recovery:
+    post:
+      tags: [Auth]
+      summary: "Восстановление пароля, шаг 1 (Гость)"
+      description: "Отправляет токен сброса на email. Ответ всегда 200, чтобы не раскрывать наличие учётной записи."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 320
+                  description: "Email учётной записи"
+                  example: "orlova.elena@travel.example"
+      responses:
+        "200":
+          description: "Инструкция отправлена"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/recovery/confirm:
+    post:
+      tags: [Auth]
+      summary: "Восстановление пароля, шаг 2 (Гость)"
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, newPassword]
+              properties:
+                token:
+                  type: string
+                  description: "Токен сброса из письма"
+                newPassword:
+                  type: string
+                  minLength: 8
+                  maxLength: 128
+                  description: "Новый пароль (минимум одна буква и одна цифра)"
+                  example: "NewPass12345"
+      responses:
+        "200":
+          description: "Пароль изменён"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "400":
+          description: "VALIDATION_ERROR или INVALID_TOKEN"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: INVALID_TOKEN
+                  message: "Токен недействителен или срок его действия истёк"
+                  details: []
+        "404":
+          $ref: "#/components/responses/UserNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: "Выход из учётной записи (USER, OPERATOR, ADMIN)"
+      description: "Инвалидирует текущий токен доступа."
+      responses:
+        "204":
+          description: "Выход выполнен, тело ответа отсутствует"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /account:
+    get:
+      tags: [Account]
+      summary: "Информация о своей учётной записи (USER, OPERATOR, ADMIN)"
+      responses:
+        "200":
+          description: "Профиль"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /tours/statuses:
+    get:
+      tags: [Tours]
+      summary: "Справочник статусов туров (все, включая Гостя)"
+      security: []
+      responses:
+        "200":
+          description: "Массив статусов (пустой, если статусов нет)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusList"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /tours:
+    get:
+      tags: [Tours]
+      summary: "Список туров (все, включая Гостя)"
+      description: |
+        `fillPercent` вычисляется только для статуса `on_sale`.
+        `actualDepartureAt` и `actualArrivalAt` заполняются только для статуса `completed`.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Limit"
+        - name: search
+          in: query
+          description: "Поиск по названию тура"
+          schema:
+            type: string
+            maxLength: 200
+        - name: status
+          in: query
+          description: "Фильтр по статусу тура"
+          schema:
+            $ref: "#/components/schemas/TourStatusName"
+      responses:
+        "200":
+          description: "Массив туров (пустой, если туров нет)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TourList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [Tours]
+      summary: "Создание тура (ADMIN)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TourCreate"
+      responses:
+        "201":
+          description: "Тур создан"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TourResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/HotelNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /tours/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    patch:
+      tags: [Tours]
+      summary: "Редактирование тура, в том числе статуса (OPERATOR, ADMIN)"
+      description: "Передаются только изменяемые поля, минимум одно."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TourUpdate"
+      responses:
+        "200":
+          description: "Тур обновлён"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TourResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/TourNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [Tours]
+      summary: "Удаление тура (ADMIN)"
+      responses:
+        "204":
+          description: "Тур удалён, тело ответа отсутствует"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/TourNotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /tours/{id}/status:
+    put:
+      tags: [Tours]
+      summary: "Изменение статуса тура (OPERATOR)"
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [statusId]
+              properties:
+                statusId:
+                  type: string
+                  format: uuid
+                  description: "Идентификатор статуса из GET /tours/statuses"
+                  example: "00000000-0000-4000-8000-000000000003"
+      responses:
+        "200":
+          description: "Статус обновлён"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      tourId:
+                        type: string
+                        format: uuid
+                        description: "Идентификатор тура"
+                      statusId:
+                        type: string
+                        format: uuid
+                        description: "Новый идентификатор статуса"
+                      status:
+                        $ref: "#/components/schemas/TourStatusName"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/TourNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /hotels:
+    get:
+      tags: [Hotels]
+      summary: "Список отелей (OPERATOR, ADMIN)"
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Limit"
+        - name: city
+          in: query
+          description: "Фильтр по подстроке адреса"
+          schema:
+            type: string
+            maxLength: 200
+      responses:
+        "200":
+          description: "Массив отелей (пустой, если отелей нет)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HotelList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [Hotels]
+      summary: "Создание отеля (OPERATOR, ADMIN)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HotelCreate"
+      responses:
+        "201":
+          description: "Отель создан"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HotelResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /hotels/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    patch:
+      tags: [Hotels]
+      summary: "Редактирование отеля (OPERATOR, ADMIN)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HotelUpdate"
+      responses:
+        "200":
+          description: "Отель обновлён"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HotelResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/HotelNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [Hotels]
+      summary: "Удаление отеля (OPERATOR, ADMIN)"
+      responses:
+        "204":
+          description: "Отель удалён, тело ответа отсутствует"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/HotelNotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /bookings:
+    get:
+      tags: [Bookings]
+      summary: "Список путёвок (OPERATOR, ADMIN)"
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Limit"
+        - name: status
+          in: query
+          description: "Статус брони"
+          schema:
+            $ref: "#/components/schemas/BookingStatus"
+        - name: user_id
+          in: query
+          description: "Идентификатор пользователя"
+          schema:
+            type: string
+            format: uuid
+        - name: date_from
+          in: query
+          description: "Дата заезда не раньше (YYYY-MM-DD)"
+          schema:
+            type: string
+            format: date
+        - name: date_to
+          in: query
+          description: "Дата заезда не позже (YYYY-MM-DD)"
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: "Массив броней (пустой, если броней нет)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [Bookings]
+      summary: "Создание путёвки (OPERATOR, ADMIN)"
+      description: "Занимает места в туре. Номер договора формируется автоматически (DOG-ГГГГ-NNN)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BookingCreate"
+      responses:
+        "201":
+          description: "Бронь оформлена"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "Тур (TOUR_NOT_FOUND) или пользователь (USER_NOT_FOUND) не найден"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: TOUR_NOT_FOUND
+                  message: "Тур с указанным идентификатором не найден"
+                  details: []
+        "409":
+          $ref: "#/components/responses/NoSeats"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /bookings/{id}:
+    get:
+      tags: [Bookings]
+      summary: "Просмотр брони (USER — только свои, OPERATOR, ADMIN)"
+      description: "Параметр `id` — UUID брони или номер договора (например, DOG-2026-001)."
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: "UUID брони или номер договора"
+          schema:
+            type: string
+            maxLength: 50
+      responses:
+        "200":
+          description: "Детальная информация о брони"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/BookingNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      tags: [Bookings]
+      summary: "Редактирование путёвки, в том числе статусов (OPERATOR, ADMIN)"
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BookingUpdate"
+      responses:
+        "200":
+          description: "Бронь обновлена"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/BookingNotFound"
+        "409":
+          $ref: "#/components/responses/NoSeats"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [Bookings]
+      summary: "Удаление путёвки (OPERATOR, ADMIN)"
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: "Бронь удалена, места возвращены в тур"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/BookingNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /users/{userId}/bookings/{id}:
+    patch:
+      tags: [Bookings]
+      summary: "Редактирование брони конкретного пользователя (OPERATOR, ADMIN)"
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          description: "UUID пользователя"
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                status:
+                  type: string
+                  enum: [confirmed, cancelled]
+                  description: "Новый статус брони"
+                voucherStatus:
+                  $ref: "#/components/schemas/VoucherStatus"
+                transferStatus:
+                  $ref: "#/components/schemas/TransferStatus"
+      responses:
+        "200":
+          description: "Бронь пользователя обновлена"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/NoSeats"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /operators:
+    get:
+      tags: [Operators]
+      summary: "Список операторов (ADMIN)"
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Limit"
+        - name: search
+          in: query
+          description: "Поиск по email, ФИО и названию компании"
+          schema:
+            type: string
+            maxLength: 200
+      responses:
+        "200":
+          description: "Массив операторов (пустой, если операторов нет)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperatorList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [Operators]
+      summary: "Создание оператора (ADMIN)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OperatorCreate"
+      responses:
+        "201":
+          description: "Оператор создан (email сразу подтверждён)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperatorResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/EmailExists"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /operators/{id}:
+    patch:
+      tags: [Operators]
+      summary: "Редактирование и блокировка оператора (ADMIN)"
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OperatorUpdate"
+      responses:
+        "200":
+          description: "Оператор обновлён"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperatorResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/OperatorNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /matrix/border-sum:
+    post:
+      tags: [Lab3]
+      summary: "Сумма крайних элементов квадратной матрицы (лабораторная №3)"
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [matrix]
+              properties:
+                matrix:
+                  type: array
+                  maxItems: 100
+                  description: "Квадратная матрица чисел размером до 100x100"
+                  items:
+                    type: array
+                    items:
+                      type: number
+              example:
+                matrix: [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+      responses:
+        "200":
+          description: "Сумма вычислена"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      size:
+                        type: integer
+                        description: "Размер матрицы N"
+                        example: 3
+                      sum:
+                        type: number
+                        description: "Сумма крайних элементов"
+                        example: 40
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "Токен доступа из POST /auth/login"
+
+  parameters:
+    IdPath:
+      name: id
+      in: path
+      required: true
+      description: "Идентификатор объекта (UUID)"
+      schema:
+        type: string
+        format: uuid
+    Page:
+      name: page
+      in: query
+      description: "Номер страницы"
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    Limit:
+      name: limit
+      in: query
+      description: "Размер страницы"
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+
+  responses:
+    ValidationError:
+      description: "Тело, параметры пути или query не прошли проверку (VALIDATION_ERROR)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: VALIDATION_ERROR
+              message: "Переданные данные не прошли проверку"
+              details:
+                - field: email
+                  message: "Некорректный формат email"
+    Unauthorized:
+      description: "Токен авторизации отсутствует, истёк или недействителен (UNAUTHORIZED)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: UNAUTHORIZED
+              message: "Токен авторизации отсутствует, истёк или недействителен"
+              details: []
+    Forbidden:
+      description: "Роль текущей учётной записи не позволяет выполнить действие (middleware 403, FORBIDDEN)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: FORBIDDEN
+              message: "Роль текущей учётной записи не позволяет выполнить данное действие"
+              details: []
+    TooManyRequests:
+      description: "Превышен лимит запросов (middleware 429, TOO_MANY_REQUESTS)"
+      headers:
+        Retry-After:
+          description: "Через сколько секунд можно повторить запрос"
+          schema:
+            type: integer
+        X-RateLimit-Limit:
+          description: "Лимит запросов в окне"
+          schema:
+            type: integer
+        X-RateLimit-Remaining:
+          description: "Осталось запросов в текущем окне"
+          schema:
+            type: integer
+        X-RateLimit-Reset:
+          description: "Unix-время сброса счётчика"
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: TOO_MANY_REQUESTS
+              message: "Слишком много запросов. Повторите через 42 с."
+              details: []
+    InternalError:
+      description: "Внутренняя ошибка сервера (INTERNAL_SERVER_ERROR)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: INTERNAL_SERVER_ERROR
+              message: "Внутренняя ошибка сервера"
+              details: []
+    NotFound:
+      description: "Пользователь или бронь не найдены (NOT_FOUND)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: NOT_FOUND
+              message: "Пользователь или бронь не найдены"
+              details: []
+    UserNotFound:
+      description: "Учётная запись не найдена (USER_NOT_FOUND)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: USER_NOT_FOUND
+              message: "Учётная запись не найдена"
+              details: []
+    TourNotFound:
+      description: "Тур не найден (TOUR_NOT_FOUND)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: TOUR_NOT_FOUND
+              message: "Тур с указанным идентификатором не найден"
+              details: []
+    HotelNotFound:
+      description: "Отель не найден (HOTEL_NOT_FOUND)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: HOTEL_NOT_FOUND
+              message: "Отель с указанным идентификатором не найден"
+              details: []
+    BookingNotFound:
+      description: "Бронь не найдена (BOOKING_NOT_FOUND)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: BOOKING_NOT_FOUND
+              message: "Бронирование с указанным идентификатором не найдено"
+              details: []
+    OperatorNotFound:
+      description: "Оператор не найден (OPERATOR_NOT_FOUND)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: OPERATOR_NOT_FOUND
+              message: "Туроператор с указанным идентификатором не найден"
+              details: []
+    EmailExists:
+      description: "Email уже зарегистрирован (EMAIL_ALREADY_EXISTS)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: EMAIL_ALREADY_EXISTS
+              message: "Учётная запись с таким email уже существует"
+              details: []
+    NoSeats:
+      description: "Нет свободных мест в туре (NO_AVAILABLE_SEATS)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: NO_AVAILABLE_SEATS
+              message: "На выбранные даты отсутствуют свободные места по туру"
+              details: []
+    Conflict:
+      description: "Невозможно удалить: существуют связанные записи (RELATED_ENTITIES_EXIST)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: RELATED_ENTITIES_EXIST
+              message: "Операция невозможна из-за связанных записей"
+              details: []
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code:
+              type: string
+              description: "Машиночитаемый код ошибки"
+              example: VALIDATION_ERROR
+            message:
+              type: string
+              description: "Описание ошибки для человека"
+            details:
+              type: array
+              description: "Детали по полям (может быть пустым)"
+              items:
+                type: object
+                properties:
+                  field:
+                    type: string
+                    description: "Имя поля"
+                    example: email
+                  message:
+                    type: string
+                    description: "Что не так с полем"
+    Meta:
+      type: object
+      properties:
+        total:
+          type: integer
+          description: "Всего записей"
+          example: 1
+        page:
+          type: integer
+          description: "Текущая страница"
+          example: 1
+        limit:
+          type: integer
+          description: "Размер страницы"
+          example: 20
+    MessageResponse:
+      type: object
+      properties:
+        message:
+          type: string
+          description: "Сообщение о результате"
+          example: "Email успешно подтвержден"
+
+    RegisterRequest:
+      type: object
+      required: [email, password, fullName]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+          description: "Email"
+          example: "orlova.elena@travel.example"
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: "Пароль, минимум одна буква и одна цифра"
+          example: "User12345!"
+        fullName:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: "ФИО"
+          example: "Орлова Елена"
+    RegisterResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            accountId:
+              type: string
+              format: uuid
+              description: "Идентификатор новой учётной записи"
+            email:
+              type: string
+              description: "Нормализованный (в нижнем регистре) email"
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+          example: "admin@travel.example"
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          example: "Admin12345!"
+    LoginResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            accessToken:
+              type: string
+              description: "JWT для доступа к API (1 час)"
+            refreshToken:
+              type: string
+              description: "Токен обновления сессии (7 дней)"
+            accountId:
+              type: string
+              format: uuid
+              description: "Идентификатор учётной записи"
+            role:
+              type: string
+              enum: [USER, OPERATOR, ADMIN]
+              description: "Роль пользователя"
+    ConfirmEmailRequest:
+      type: object
+      properties:
+        token:
+          type: string
+          description: "Токен подтверждения из письма"
+        email:
+          type: string
+          format: email
+          description: "Email (альтернатива token)"
+    AccountResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            accountId:
+              type: string
+              format: uuid
+              description: "Идентификатор учётной записи"
+            email:
+              type: string
+              description: "Email"
+            fullName:
+              type: string
+              description: "ФИО"
+            companyName:
+              type: string
+              nullable: true
+              description: "Компания (для оператора)"
+            role:
+              type: string
+              enum: [USER, OPERATOR, ADMIN]
+              description: "Роль"
+
+    TourStatusName:
+      type: string
+      enum: [active, on_sale, booked, ready_for_sale, paused, completed]
+      description: "Статус тура"
+    StatusList:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            type: object
+            properties:
+              statusId:
+                type: string
+                format: uuid
+                description: "Идентификатор статуса"
+              name:
+                $ref: "#/components/schemas/TourStatusName"
+    Tour:
+      type: object
+      properties:
+        tourId:
+          type: string
+          format: uuid
+          description: "Идентификатор тура"
+        title:
+          type: string
+          description: "Название тура"
+          example: "Тур в Сочи"
+        price:
+          type: number
+          description: "Стоимость"
+          example: 45000
+        hotelId:
+          type: string
+          format: uuid
+          description: "Идентификатор отеля"
+        status:
+          $ref: "#/components/schemas/TourStatusName"
+        totalSeats:
+          type: integer
+          description: "Всего мест в группе"
+          example: 20
+        bookedSeats:
+          type: integer
+          description: "Занято мест"
+          example: 13
+        fillPercent:
+          type: number
+          nullable: true
+          description: "Процент заполненности (только для on_sale)"
+          example: 65
+        plannedStartDate:
+          type: string
+          format: date
+          description: "Согласованная дата начала поездки"
+        plannedEndDate:
+          type: string
+          format: date
+          description: "Согласованная дата окончания поездки"
+        actualDepartureAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: "Реальный вылет (только для completed)"
+        actualArrivalAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: "Реальный прилёт (только для completed)"
+        createdAt:
+          type: string
+          format: date-time
+          description: "Дата добавления записи"
+    TourResponse:
+      type: object
+      properties:
+        data:
+          $ref: "#/components/schemas/Tour"
+    TourList:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Tour"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    TourCreate:
+      type: object
+      required: [title, price, hotelId]
+      properties:
+        title:
+          type: string
+          maxLength: 200
+          description: "Название тура"
+          example: "Weekend в Питере"
+        price:
+          type: number
+          exclusiveMinimum: true
+          minimum: 0
+          description: "Стоимость (больше 0)"
+          example: 15000
+        hotelId:
+          type: string
+          format: uuid
+          description: "ID существующего отеля"
+          example: "44444444-4444-4444-4444-444444444444"
+        totalSeats:
+          type: integer
+          minimum: 1
+          default: 20
+          description: "Мест в группе"
+        status:
+          $ref: "#/components/schemas/TourStatusName"
+        plannedStartDate:
+          type: string
+          format: date
+          description: "По умолчанию через 30 дней"
+        plannedEndDate:
+          type: string
+          format: date
+          description: "По умолчанию начало плюс 7 дней"
+    TourUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        title:
+          type: string
+          maxLength: 200
+        price:
+          type: number
+          exclusiveMinimum: true
+          minimum: 0
+          example: 14000
+        hotelId:
+          type: string
+          format: uuid
+        totalSeats:
+          type: integer
+          minimum: 1
+        status:
+          $ref: "#/components/schemas/TourStatusName"
+        plannedStartDate:
+          type: string
+          format: date
+        plannedEndDate:
+          type: string
+          format: date
+        actualDepartureAt:
+          type: string
+          format: date-time
+        actualArrivalAt:
+          type: string
+          format: date-time
+
+    Hotel:
+      type: object
+      properties:
+        hotelId:
+          type: string
+          format: uuid
+          description: "Идентификатор отеля"
+        name:
+          type: string
+          description: "Название"
+          example: "Grand Hotel"
+        address:
+          type: string
+          description: "Адрес"
+          example: "ул. Ленина, 1"
+        stars:
+          type: integer
+          minimum: 1
+          maximum: 5
+          description: "Категория (звёзды)"
+        status:
+          type: string
+          enum: [active, inactive]
+          description: "Статус отеля"
+        createdAt:
+          type: string
+          format: date-time
+          description: "Дата добавления"
+    HotelResponse:
+      type: object
+      properties:
+        data:
+          $ref: "#/components/schemas/Hotel"
+    HotelList:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Hotel"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    HotelCreate:
+      type: object
+      required: [name, address, stars]
+      properties:
+        name:
+          type: string
+          maxLength: 150
+          example: "Grand Hotel"
+        address:
+          type: string
+          maxLength: 300
+          example: "ул. Ленина, 1"
+        stars:
+          type: integer
+          minimum: 1
+          maximum: 5
+          example: 5
+        status:
+          type: string
+          enum: [active, inactive]
+          default: active
+    HotelUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          maxLength: 150
+        address:
+          type: string
+          maxLength: 300
+        stars:
+          type: integer
+          minimum: 1
+          maximum: 5
+          example: 4
+        status:
+          type: string
+          enum: [active, inactive]
+
+    BookingStatus:
+      type: string
+      enum: [pending, confirmed, cancelled]
+      description: "Статус брони"
+    VoucherStatus:
+      type: string
+      enum: [ready_to_start, hotel_booking, visa_processing, documents_assembling, documents_ready]
+      description: "Статус по путёвке"
+    TransferStatus:
+      type: string
+      enum: [ready_to_start, ticket_booking, registration, documents_assembling, documents_ready]
+      description: "Статус по авиаперелёту и трансферу"
+    Booking:
+      type: object
+      properties:
+        bookingId:
+          type: string
+          format: uuid
+          description: "Идентификатор брони"
+        contractNumber:
+          type: string
+          description: "Номер договора"
+          example: "DOG-2026-001"
+        userId:
+          type: string
+          format: uuid
+          description: "Идентификатор клиента"
+        tourId:
+          type: string
+          format: uuid
+          description: "Идентификатор тура"
+        checkInDate:
+          type: string
+          format: date
+          description: "Дата заезда"
+        guestsCount:
+          type: integer
+          minimum: 1
+          maximum: 10
+          description: "Количество туристов"
+        status:
+          $ref: "#/components/schemas/BookingStatus"
+        voucherStatus:
+          $ref: "#/components/schemas/VoucherStatus"
+        transferStatus:
+          $ref: "#/components/schemas/TransferStatus"
+    BookingResponse:
+      type: object
+      properties:
+        data:
+          $ref: "#/components/schemas/Booking"
+    BookingList:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Booking"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    BookingCreate:
+      type: object
+      required: [tourId, userId, checkInDate, guestsCount]
+      properties:
+        tourId:
+          type: string
+          format: uuid
+          description: "ID существующего тура"
+          example: "33333333-3333-3333-3333-333333333335"
+        userId:
+          type: string
+          format: uuid
+          description: "ID клиента (роль USER)"
+          example: "55555555-5555-4555-8555-555555555502"
+        checkInDate:
+          type: string
+          format: date
+          description: "Дата заезда"
+          example: "2027-02-13"
+        guestsCount:
+          type: integer
+          minimum: 1
+          maximum: 10
+          description: "Количество туристов"
+          example: 2
+    BookingUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        checkInDate:
+          type: string
+          format: date
+        guestsCount:
+          type: integer
+          minimum: 1
+          maximum: 10
+          example: 3
+        status:
+          $ref: "#/components/schemas/BookingStatus"
+        voucherStatus:
+          $ref: "#/components/schemas/VoucherStatus"
+        transferStatus:
+          $ref: "#/components/schemas/TransferStatus"
+
+    Operator:
+      type: object
+      properties:
+        operatorId:
+          type: string
+          format: uuid
+          description: "Идентификатор оператора"
+        email:
+          type: string
+          description: "Email"
+        fullName:
+          type: string
+          description: "ФИО"
+        companyName:
+          type: string
+          description: "Название компании-туроператора"
+          example: "ООО Тур-Транс"
+        isBlocked:
+          type: boolean
+          description: "Учётная запись заблокирована"
+        createdAt:
+          type: string
+          format: date-time
+          description: "Дата создания"
+    OperatorResponse:
+      type: object
+      properties:
+        data:
+          $ref: "#/components/schemas/Operator"
+    OperatorList:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Operator"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    OperatorCreate:
+      type: object
+      required: [email, password, companyName]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+          example: "operator2@company.example"
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: "Минимум одна буква и одна цифра"
+          example: "SecurePass123"
+        companyName:
+          type: string
+          maxLength: 200
+          example: "ООО Тур-Транс"
+        fullName:
+          type: string
+          maxLength: 200
+          description: "ФИО (по умолчанию — название компании)"
+    OperatorUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        companyName:
+          type: string
+          maxLength: 200
+          example: "ООО Новое Имя"
+        fullName:
+          type: string
+          maxLength: 200
+        isBlocked:
+          type: boolean
+          description: "true — заблокировать (сессия завершается), false — разблокировать"
